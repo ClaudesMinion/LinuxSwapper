@@ -82,3 +82,7 @@ On AMD GPUs, FSR 4 under Proton needs a Proton that supports it, such as Proton-
 
 This bundles a standalone Python (python-build-standalone) and PySide6 into `dist/LinuxSwapper-<version>-x86_64.AppImage`.
 The version comes from `VERSION`.
+
+## License
+
+GPL-3.0, see `LICENSE`. The downloaded DLLs belong to their owners (NVIDIA, AMD, Intel) and are not part of this project.
