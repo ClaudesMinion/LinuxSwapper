@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2234"/><stop offset="1" stop-color="#0e1118"/>
+    </linearGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22e1ff"/><stop offset="1" stop-color="#6d5dfc"/>
+    </linearGradient>
+    <linearGradient id="b" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#ff3dbb"/><stop offset="1" stop-color="#6d5dfc"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)" stroke="#2a3245" stroke-width="4"/>
+  <!-- two DLL "chips" being swapped -->
+  <rect x="44" y="58" width="84" height="64" rx="12" fill="none" stroke="#3ddc97" stroke-width="9"/>
+  <rect x="128" y="134" width="84" height="64" rx="12" fill="none" stroke="#ff5c7a" stroke-width="9"/>
+  <path d="M150 70 h28 a22 22 0 0 1 22 22 v14" fill="none" stroke="url(#a)" stroke-width="12" stroke-linecap="round"/>
+  <path d="M186 96 l14 18 l14 -18" fill="none" stroke="#6d5dfc" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M106 186 h-28 a22 22 0 0 1 -22 -22 v-14" fill="none" stroke="url(#b)" stroke-width="12" stroke-linecap="round"/>
+  <path d="M42 160 l14 -18 l14 18" fill="none" stroke="#6d5dfc" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

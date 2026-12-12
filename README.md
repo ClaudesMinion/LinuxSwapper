@@ -1,7 +1,14 @@
-# Upscaler DLL Swapper
+# LinuxSwapper
 
 Swap the DLSS, FSR and XeSS DLLs in your Linux (Proton) games for newer versions, e.g. FSR 4.1.2 or DLSS 310.9.16.
 The game's originals are kept beside each DLL so you can restore them.
+
+**AppImage** (no Python or Qt needed): download `LinuxSwapper-<version>-x86_64.AppImage` from the Releases page, then
+
+    chmod +x LinuxSwapper-*-x86_64.AppImage
+    ./LinuxSwapper-*-x86_64.AppImage
+
+**From source** (needs Python 3.10+ and PySide6):
 
     ./install.sh             # per user: ~/.local/bin/dllswapper + menu entry
     dllswapper               # your games as a grid of covers
@@ -68,3 +75,10 @@ On AMD GPUs, FSR 4 under Proton needs a Proton that supports it, such as Proton-
     python3 swapcore.py catalogue [family] [--refresh]
     python3 swapcore.py swap <folder> <family> latest|<text in version>
     python3 swapcore.py restore <folder> [family]
+
+## Building the AppImage
+
+    packaging/build-appimage.sh
+
+This bundles a standalone Python (python-build-standalone) and PySide6 into `dist/LinuxSwapper-<version>-x86_64.AppImage`.
+The version comes from `VERSION`.
