@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Upscaler DLL Swapper: swap DLSS / FSR / XeSS DLLs in Proton games.
 
-    dllswapper              scan Steam + Heroic + your added folders
-    dllswapper <folder>     open straight on one game folder
+    dllswapper              your games (Steam, Heroic and folders you added) as a grid
+    dllswapper <folder>     add that game folder and open its swap window
+
+Click a game to open its swap window: one dropdown per DLL with every version available.
 """
 import os
 import subprocess
@@ -13,94 +15,574 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import swapcore as core  # noqa: E402
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QIcon  # noqa: E402
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtGui import (  # noqa: E402
+    QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+    QPixmap, QStandardItem, QStandardItemModel,
+)
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+    QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 BG, CARD, BORDER, FIELD = "#0e1118", "#161b27", "#252d3e", "#121620"
 TEXT, SOFT, MUTED = "#e8ebf2", "#b7bfd0", "#8b94a9"
-CYAN, VIOLET, GREEN, AMBER, RED = "#22e1ff", "#6d5dfc", "#3ddc97", "#ffb547", "#ff5c7a"
-FAMILY_COLOUR = {"dlss": GREEN, "dlss_g": GREEN, "dlss_d": GREEN, "fsr_dx12": RED, "fsr_vk": RED,
-                 "xess": CYAN, "xess_dx11": CYAN, "xess_fg": CYAN, "xell": CYAN}
+CYAN, VIOLET, GREEN, RED = "#22e1ff", "#6d5dfc", "#3ddc97", "#ff5c7a"
+BRAND = {"DLSS": GREEN, "FSR": RED, "XESS": CYAN, "XELL": CYAN}
 
 STYLE = f"""
 QWidget {{ background: {BG}; color: {TEXT}; font-size: 10pt; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 10px; }}
 QLabel {{ background: transparent; }}
-QLabel#title {{ font-size: 15pt; font-weight: 600; }}
+QLabel#title {{ font-size: 16pt; font-weight: 700; }}
 QLabel#muted {{ color: {MUTED}; }}
-QLabel#game {{ font-size: 13pt; font-weight: 600; }}
-QLineEdit, QComboBox {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 4px 8px; }}
-QComboBox QAbstractItemView {{ background: {FIELD}; selection-background-color: {VIOLET}; }}
-QPushButton {{ background: #1d2433; border: 1px solid {BORDER}; border-radius: 6px; padding: 5px 12px; }}
+QLabel#h2 {{ font-size: 14pt; font-weight: 700; }}
+QLabel#family {{ font-size: 11pt; font-weight: 700; }}
+QLabel#value {{ color: {SOFT}; }}
+QFrame#row {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 10px; }}
+QFrame#row[changed="true"] {{ border-color: {VIOLET}; }}
+QFrame#row QLabel, QFrame#row QWidget {{ background: transparent; }}
+QLineEdit, QComboBox {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 7px; padding: 6px 10px; }}
+QFrame#row QComboBox {{ background: {FIELD}; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: {CYAN}; }}
+QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox QAbstractItemView {{ background: {FIELD}; border: 1px solid {BORDER}; selection-background-color: {VIOLET}; outline: 0; padding: 4px; }}
+QPushButton {{ background: #1d2433; border: 1px solid {BORDER}; border-radius: 7px; padding: 7px 14px; }}
 QPushButton:hover {{ border-color: {CYAN}; }}
-QPushButton:disabled {{ color: {MUTED}; border-color: #1c2230; }}
+QPushButton:disabled {{ color: #566079; border-color: #1c2230; }}
 QPushButton#primary {{ background: {VIOLET}; border-color: {VIOLET}; color: white; font-weight: 600; }}
 QPushButton#primary:hover {{ background: #7f71ff; }}
-QListWidget, QTreeWidget {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; outline: 0; }}
-QListWidget::item {{ padding: 6px 8px; border-radius: 6px; }}
-QListWidget::item:selected {{ background: #262f45; color: {TEXT}; }}
-QTreeWidget::item {{ padding: 0px 2px; }}
-QTreeWidget::item:selected {{ background: #262f45; color: {TEXT}; }}
-QHeaderView::section {{ background: {CARD}; color: {MUTED}; border: none; border-bottom: 1px solid {BORDER}; padding: 6px; }}
-QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 5px; height: 10px; text-align: center; color: transparent; }}
+QPushButton#primary:disabled {{ background: #2b2f55; border-color: #2b2f55; color: #8d90b8; }}
+QListView {{ background: {BG}; border: none; outline: 0; }}
+QScrollArea {{ border: none; background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: #2a3245; border-radius: 4px; min-height: 30px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 5px; max-height: 10px; color: transparent; }}
 QProgressBar::chunk {{ background: {CYAN}; border-radius: 4px; }}
 QCheckBox {{ background: transparent; color: {SOFT}; spacing: 8px; }}
-QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {BORDER}; border-radius: 4px; background: {FIELD}; }}
+QCheckBox::indicator {{ width: 15px; height: 15px; border: 1px solid {BORDER}; border-radius: 4px; background: {FIELD}; }}
 QCheckBox::indicator:checked {{ background: {VIOLET}; border-color: {VIOLET}; }}
-QSplitter::handle {{ background: {BG}; }}
+QMenu {{ background: {CARD}; border: 1px solid {BORDER}; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {VIOLET}; }}
+QToolTip {{ background: {CARD}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px; }}
 """
+
+COVER_W, COVER_H = 156, 234
+TILE_W, TILE_H = COVER_W + 20, COVER_H + 64
+GAME_ROLE, SLOTS_ROLE, ART_ROLE = Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
+
+
+def brands(slots):
+    found = {s.family.split("_")[0].upper() for s in slots}
+    return [b for b in ("DLSS", "FSR", "XESS", "XELL") if b in found]
+
+
+def initials(name):
+    words = [w for w in name.replace(":", " ").split() if w[:1].isalnum()]
+    return "".join(w[0] for w in words[:2]).upper() or "?"
+
+
+def is_current(slot, entry):
+    """Is this catalogue entry what the slot already has installed?"""
+    if slot.installed_label:
+        return slot.installed_label == entry.label
+    if slot.version == entry.label:
+        return True
+    if slot.family.startswith("fsr"):
+        return False
+    return slot.version.split(" ")[0] == entry.label.split(" ")[0]
+
+
+def draw_art(p: QPainter, rect: QRect, art, name: str, radius=10):
+    """Cover art cropped to fill, an exe icon centred on a gradient, or initials."""
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(rect), radius, radius)
+    p.save()
+    p.setClipPath(path)
+    g = QLinearGradient(rect.topLeft(), rect.bottomRight())
+    g.setColorAt(0, QColor("#232b40"))
+    g.setColorAt(1, QColor("#141927"))
+    p.fillRect(rect, QBrush(g))
+    img, kind = art if art else (None, "")
+    if img is not None and kind in ("cover", "wide"):
+        scaled = img.scaled(rect.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        sx, sy = (scaled.width() - rect.width()) // 2, (scaled.height() - rect.height()) // 2
+        p.drawImage(rect.topLeft(), scaled, QRect(sx, sy, rect.width(), rect.height()))
+    elif img is not None:
+        side = min(rect.width(), rect.height()) * 55 // 100
+        scaled = img.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawImage(rect.center() - QPoint(scaled.width() // 2, scaled.height() // 2), scaled)
+    else:
+        f = QFont()
+        f.setPixelSize(max(rect.height() // 5, 12))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#4d5876"))
+        p.drawText(rect, Qt.AlignCenter, initials(name))
+    p.restore()
+
+
+class TileDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return QSize(TILE_W, TILE_H)
+
+    def paint(self, p, option, index):
+        game = index.data(GAME_ROLE)
+        slots = index.data(SLOTS_ROLE) or []
+        r = option.rect
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        hover = bool(option.state & QStyle.State_MouseOver)
+        cover = QRect(r.x() + (r.width() - COVER_W) // 2, r.y() + 8, COVER_W, COVER_H)
+        draw_art(p, cover, index.data(ART_ROLE), game.name)
+        p.setPen(QPen(QColor(CYAN if hover else "#2a3245"), 2 if hover else 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(cover).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+
+        if any(s.swapped for s in slots):  # "SWAPPED" pill on the cover
+            f = QFont()
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            w = QFontMetrics(f).horizontalAdvance("SWAPPED") + 14
+            pill = QRectF(cover.right() - w - 6, cover.top() + 6, w, 20)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(CYAN))
+            p.drawRoundedRect(pill, 10, 10)
+            p.setPen(QColor("#04222a"))
+            p.drawText(pill, Qt.AlignCenter, "SWAPPED")
+
+        f = QFont()
+        f.setPixelSize(13)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(TEXT))
+        name_rect = QRect(cover.x(), cover.bottom() + 8, COVER_W, 18)
+        p.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(f).elidedText(game.name, Qt.ElideRight, COVER_W))
+
+        f.setPixelSize(10)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        x, y = cover.x(), name_rect.bottom() + 6
+        bs = brands(slots)
+        if not bs:
+            f.setBold(False)
+            p.setFont(f)
+            p.setPen(QColor(MUTED))
+            p.drawText(QRect(x, y, COVER_W, 18), Qt.AlignLeft | Qt.AlignVCenter, "no upscaler DLLs")
+        for b in bs:
+            label = {"XESS": "XeSS", "XELL": "XeLL"}.get(b, b)
+            w = fm.horizontalAdvance(label) + 12
+            pill = QRectF(x, y, w, 18)
+            c = QColor(BRAND[b])
+            fill = QColor(c)
+            fill.setAlpha(40)
+            p.setPen(QPen(c, 1))
+            p.setBrush(fill)
+            p.drawRoundedRect(pill, 9, 9)
+            p.setPen(c)
+            p.drawText(pill, Qt.AlignCenter, label)
+            x += w + 5
+        p.restore()
 
 
 class Bridge(QObject):
     """Signals emitted from worker threads, delivered on the GUI thread."""
     catalogue = Signal(object, str)
     games = Signal(object)
-    slots = Signal(object, object)  # game, slots
+    game_ready = Signal(object, object, object)  # game, slots, (QImage, kind) | None
     scan_done = Signal()
     progress = Signal(int, str)
-    done = Signal(object, str)      # game, message
+    done = Signal(str)
     failed = Signal(str)
 
+
+def run_in_thread(bridge, fn):
+    def target():
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            bridge.failed.emit(str(e))
+    threading.Thread(target=target, daemon=True).start()
+
+
+def load_art(game):
+    found = core.game_art(game)
+    if not found:
+        return None
+    img = QImage()
+    if not img.load(str(found[0])):
+        img.loadFromData(found[0].read_bytes())
+    return (img, found[1]) if not img.isNull() else None
+
+
+# ---------------------------------------------------------------------------
+# Swap window for one game
+# ---------------------------------------------------------------------------
+
+class SlotRow(QFrame):
+    def __init__(self, dialog, game, slot, cat):
+        super().__init__()
+        self.setObjectName("row")
+        self.dialog, self.game, self.slot = dialog, game, slot
+        lay = QGridLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setHorizontalSpacing(18)
+        lay.setVerticalSpacing(4)
+
+        fam = QLabel(slot.label)
+        fam.setObjectName("family")
+        fam.setStyleSheet(f"color: {BRAND[slot.family.split('_')[0].upper()]};")
+        where = QLabel(f"{slot.rel(game.path)}  ·  " + ", ".join(sorted(p.name for p in slot.files.values())))
+        where.setObjectName("muted")
+        where.setToolTip(str(slot.dir))
+        where.setWordWrap(True)
+        lay.addWidget(fam, 0, 0)
+        lay.addWidget(where, 1, 0)
+
+        inst = QLabel(f"Installed: <b style='color:{CYAN if slot.swapped else TEXT}'>{slot.version}</b>")
+        orig = QLabel(f"Original: {slot.original_version}" if slot.swapped else "Original: (this one)")
+        orig.setTextFormat(Qt.PlainText)
+        orig.setObjectName("muted")
+        lay.addWidget(inst, 0, 1)
+        lay.addWidget(orig, 1, 1)
+
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(340)
+        self.combo.setMaxVisibleItems(18)
+        self.combo.addItem(f"Keep current  ({slot.version})", None)
+        if slot.swapped:
+            self.combo.addItem(f"Restore original  ({slot.original_version})", "restore")
+        self.combo.insertSeparator(self.combo.count())
+        self.newest = None
+        for e in core.entries_for(slot, cat):
+            bits = []
+            if not e.dev and self.newest is None:
+                self.newest = e
+                bits.append("★ newest")
+            if is_current(slot, e):
+                bits.append("installed")
+            if e.dev:
+                bits.append("dev build")
+            if e.is_cached():
+                bits.append("downloaded")
+            elif e.download_size >= 1e6:
+                bits.append(f"{e.download_size / 1e6:.0f} MB")
+            self.combo.addItem(f"{e.label}     " + " · ".join(bits), e)
+            if e.note:
+                self.combo.setItemData(self.combo.count() - 1, e.note, Qt.ToolTipRole)
+        self.combo.insertSeparator(self.combo.count())
+        self.combo.addItem("Use a DLL file from disk…", "local")
+        self.combo.currentIndexChanged.connect(self.changed)
+        self.last_index = 0
+        lay.addWidget(self.combo, 0, 2, 2, 1, Qt.AlignVCenter)
+        lay.setColumnStretch(0, 1)
+
+    def choice(self):
+        return self.combo.currentData()
+
+    def changed(self, i):
+        if self.combo.itemData(i) == "local":
+            fam = core.FAMILY[self.slot.family]
+            path, _ = QFileDialog.getOpenFileName(self, f"Pick a {fam.label} DLL", str(Path.home()),
+                                                  "DLL files (" + " ".join(fam.files) + ");;All DLLs (*.dll)")
+            entry = None
+            if path:
+                try:
+                    entry = core.import_local(self.slot.family, Path(path))
+                except core.SwapError as e:
+                    QMessageBox.warning(self, "Can't use that file", str(e))
+            self.combo.blockSignals(True)
+            if entry is None:
+                self.combo.setCurrentIndex(self.last_index)
+            else:
+                self.combo.insertItem(i, f"{entry.label}     from disk", entry)
+                self.combo.setCurrentIndex(i)
+            self.combo.blockSignals(False)
+        self.last_index = self.combo.currentIndex()
+        self.setProperty("changed", self.choice() is not None)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.dialog.update_buttons()
+
+    def set_newest(self):
+        if self.newest and not is_current(self.slot, self.newest):
+            self.combo.setCurrentIndex(self.combo.findData(self.newest))
+
+
+class GameDialog(QDialog):
+    def __init__(self, main, game):
+        super().__init__(main)
+        self.main, self.game = main, game
+        self.setWindowTitle(game.name)
+        self.setModal(True)
+        self.resize(960, 600)
+        self.busy = False
+        self.rows = []
+        self.b = Bridge()
+        self.b.progress.connect(self.on_progress)
+        self.b.done.connect(self.on_done)
+        self.b.failed.connect(self.on_failed)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(14)
+
+        head = QHBoxLayout()
+        head.setSpacing(16)
+        cover = QLabel()
+        cover.setFixedSize(80, 120)
+        cover.setPixmap(self.cover_pixmap())
+        head.addWidget(cover)
+        hv = QVBoxLayout()
+        hv.addStretch()
+        name = QLabel(game.name)
+        name.setObjectName("h2")
+        src = QLabel(f"{game.source}  ·  {game.path}")
+        src.setObjectName("muted")
+        src.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        src.setWordWrap(True)
+        self.summary = QLabel()
+        self.summary.setObjectName("value")
+        for w in (name, src, self.summary):
+            hv.addWidget(w)
+        hv.addStretch()
+        head.addLayout(hv, 1)
+        hb = QVBoxLayout()
+        hb.addStretch()
+        open_btn = QPushButton("Open folder")
+        open_btn.clicked.connect(self.open_folder)
+        hb.addWidget(open_btn)
+        if str(game.path) in main.cfg.get("folders", []):
+            forget = QPushButton("Remove from list")
+            forget.setToolTip("Forget this folder (the game itself is not touched)")
+            forget.clicked.connect(self.forget)
+            hb.addWidget(forget)
+        hb.addStretch()
+        head.addLayout(hb)
+        lay.addLayout(head)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        lay.addWidget(self.scroll, 1)
+
+        self.tip = QLabel()
+        self.tip.setObjectName("muted")
+        self.tip.setWordWrap(True)
+        self.tip.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.tip)
+
+        foot = QHBoxLayout()
+        self.newest_btn = QPushButton("Pick newest for all")
+        self.newest_btn.clicked.connect(lambda: [r.set_newest() for r in self.rows])
+        self.restore_btn = QPushButton("Restore all originals")
+        self.restore_btn.clicked.connect(self.restore_all)
+        foot.addWidget(self.newest_btn)
+        foot.addWidget(self.restore_btn)
+        foot.addSpacing(10)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+        foot.addWidget(self.status, 1)
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(200)
+        self.bar.hide()
+        foot.addWidget(self.bar)
+        self.apply_btn = QPushButton("Apply")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.clicked.connect(self.apply)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self.close)
+        foot.addWidget(self.apply_btn)
+        foot.addWidget(self.close_btn)
+        lay.addLayout(foot)
+        self.fill()
+
+    def cover_pixmap(self):
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(80 * dpr), int(120 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        draw_art(p, QRect(0, 0, 80, 120), self.main.art.get(str(self.game.path)), self.game.name, 8)
+        p.end()
+        return pm
+
+    def slots(self):
+        return self.main.slots.get(str(self.game.path), [])
+
+    def fill(self):
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 4, 0)
+        v.setSpacing(10)
+        slots = self.slots()
+        self.rows = [SlotRow(self, self.game, s, self.main.cat) for s in slots]
+        for r in self.rows:
+            v.addWidget(r)
+        if not slots:
+            empty = QLabel("No DLSS, FSR 3.1+ or XeSS DLLs were found in this game's folder.\n"
+                           "Older games with FSR 1/2 built into the .exe can't be swapped.")
+            empty.setObjectName("muted")
+            empty.setAlignment(Qt.AlignCenter)
+            v.addStretch()
+            v.addWidget(empty)
+        v.addStretch()
+        self.scroll.setWidget(box)
+        n = sum(s.swapped for s in slots)
+        self.summary.setText((f"{len(slots)} upscaler DLL set{'s' if len(slots) != 1 else ''}"
+                              + (f"  ·  {n} swapped" if n else "")) if slots else "")
+        if any(s.family.startswith("fsr") for s in slots):
+            self.tip.setText(
+                "FSR 4.x replaces the game's FSR 3.1 DLL with AMD's SDK loader and puts the upscaler and frame-gen DLLs "
+                "beside it. To see which FSR runs, add PROTON_FSR4_INDICATOR=1 to the game's launch options (Proton-CachyOS / "
+                "GE-Proton). Originals are kept as <name>.dllswap-orig; Steam's \"Verify files\" also puts them back.")
+        elif slots:
+            self.tip.setText("Originals are kept beside each DLL as <name>.dllswap-orig. Steam's \"Verify files\" also puts them back.")
+        else:
+            self.tip.setText("")
+        self.update_buttons()
+
+    def update_buttons(self):
+        changes = sum(1 for r in self.rows if r.choice() is not None)
+        self.apply_btn.setEnabled(changes > 0 and not self.busy)
+        self.apply_btn.setText(f"Apply {changes} change{'s' if changes != 1 else ''}" if changes else "Apply")
+        self.restore_btn.setEnabled(any(s.swapped for s in self.slots()) and not self.busy)
+        self.newest_btn.setEnabled(bool(self.rows) and not self.busy)
+        self.close_btn.setEnabled(not self.busy)
+        for r in self.rows:
+            r.combo.setEnabled(not self.busy)
+
+    def set_busy(self, on, text=""):
+        self.busy = on
+        self.bar.setVisible(on)
+        self.bar.setValue(0)
+        if text:
+            self.status.setText(text)
+        self.update_buttons()
+
+    def prog_cb(self, step, steps):
+        last = [-1]
+
+        def cb(i, n, done, total, name):
+            frac = (i + (done / total if total else 0)) / max(n, 1)
+            pct = int(100 * (step + frac) / steps)
+            if pct != last[0]:
+                last[0] = pct
+                self.b.progress.emit(pct, f"Downloading {name}  {done / 1e6:.0f} / {total / 1e6:.0f} MB")
+        return cb
+
+    def apply(self):
+        jobs = [(r.slot, r.choice()) for r in self.rows if r.choice() is not None]
+        if not jobs or self.busy:
+            return
+        self.set_busy(True, "Working…")
+
+        def work():
+            done = []
+            for k, (slot, what) in enumerate(jobs):
+                if what == "restore":
+                    core.restore(slot)
+                else:
+                    self.b.progress.emit(int(100 * k / len(jobs)), f"{slot.label}: {what.label}")
+                    core.swap(slot, what, self.prog_cb(k, len(jobs)))
+                done.append(f"{slot.label} → {slot.version}")
+            self.b.done.emit("Done: " + ";  ".join(done))
+        run_in_thread(self.b, work)
+
+    def restore_all(self):
+        swapped = [s for s in self.slots() if s.swapped]
+        if not swapped or self.busy:
+            return
+        self.set_busy(True, "Restoring originals…")
+
+        def work():
+            for s in swapped:
+                core.restore(s)
+            self.b.done.emit("Original DLLs restored")
+        run_in_thread(self.b, work)
+
+    def on_progress(self, pct, text):
+        self.bar.setValue(pct)
+        self.status.setText(text)
+
+    def refresh(self):
+        self.main.update_game(self.game, core.find_slots(self.game.path))
+        self.fill()
+
+    def on_done(self, msg):
+        self.set_busy(False)
+        self.refresh()
+        self.status.setText(msg)
+
+    def on_failed(self, msg):
+        self.set_busy(False)
+        self.refresh()
+        self.status.setText("Failed: " + msg)
+        QMessageBox.warning(self, "Something went wrong", msg)
+
+    def open_folder(self):
+        s = self.slots()
+        subprocess.Popen(["xdg-open", str(s[0].dir if s else self.game.path)])
+
+    def forget(self):
+        self.main.forget_folder(self.game)
+        self.close()
+
+    def closeEvent(self, e):
+        if self.busy:
+            e.ignore()
+            return
+        super().closeEvent(e)
+
+    def reject(self):
+        if not self.busy:
+            super().reject()
+
+
+# ---------------------------------------------------------------------------
+# Main window: grid of games
+# ---------------------------------------------------------------------------
 
 class Main(QMainWindow):
     def __init__(self, open_folder=None):
         super().__init__()
         self.setWindowTitle("Upscaler DLL Swapper")
         self.setWindowIcon(QIcon.fromTheme("applications-games"))
-        self.resize(1280, 760)
+        self.resize(1240, 800)
         self.cfg = core.load_config()
         self.cat = {}
         self.games = []
-        self.slots = {}      # game path -> [Slot]
-        self.busy = False
-        self.open_folder = Path(open_folder).resolve() if open_folder else None
+        self.slots = {}   # str(path) -> [Slot]
+        self.art = {}     # str(path) -> (QImage, kind) | None
+        self.items = {}   # str(path) -> QStandardItem
+        self.scanning = False
+        self.open_folder = open_folder
         self.b = Bridge()
         self.b.catalogue.connect(self.on_catalogue)
         self.b.games.connect(self.on_games)
-        self.b.slots.connect(self.on_slots)
+        self.b.game_ready.connect(self.on_game_ready)
         self.b.scan_done.connect(self.on_scan_done)
-        self.b.progress.connect(self.on_progress)
-        self.b.done.connect(self.on_done)
-        self.b.failed.connect(self.on_failed)
+        self.b.failed.connect(lambda m: self.status.setText("Error: " + m))
         self.setAcceptDrops(True)
         self.build()
         self.load_catalogue(False)
         self.rescan()
 
-    # ---------------------------------------------------------------- layout
     def build(self):
         root = QWidget()
         lay = QVBoxLayout(root)
-        lay.setContentsMargins(16, 14, 16, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(22, 18, 22, 12)
+        lay.setSpacing(12)
 
         top = QHBoxLayout()
+        top.setSpacing(10)
         t = QVBoxLayout()
+        t.setSpacing(2)
         title = QLabel("Upscaler DLL Swapper")
         title.setObjectName("title")
         self.cat_label = QLabel("Loading catalogue…")
@@ -108,103 +590,77 @@ class Main(QMainWindow):
         t.addWidget(title)
         t.addWidget(self.cat_label)
         top.addLayout(t, 1)
-        for text, fn in (("Add game folder…", self.add_folder), ("Rescan", self.rescan),
-                         ("Refresh catalogue", lambda: self.load_catalogue(True))):
-            btn = QPushButton(text)
-            btn.clicked.connect(fn)
-            top.addWidget(btn)
-        lay.addLayout(top)
-
-        split = QSplitter()
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search games")
-        self.search.textChanged.connect(self.fill_list)
-        self.show_all = QCheckBox("Show games without upscaler DLLs")
-        self.show_all.toggled.connect(self.fill_list)
-        self.list = QListWidget()
-        self.list.currentItemChanged.connect(self.on_select)
-        ll.addWidget(self.search)
-        ll.addWidget(self.list, 1)
-        ll.addWidget(self.show_all)
-        split.addWidget(left)
+        self.search.setFixedWidth(240)
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.apply_filter)
+        top.addWidget(self.search)
+        add = QPushButton("＋  Add game")
+        add.setObjectName("primary")
+        add.setToolTip("Add a game folder (or drop one onto the window)")
+        add.clicked.connect(lambda: self.add_folder())
+        rescan = QPushButton("Rescan")
+        rescan.clicked.connect(self.rescan)
+        refresh = QPushButton("Refresh catalogue")
+        refresh.clicked.connect(lambda: self.load_catalogue(True))
+        for w in (add, rescan, refresh):
+            top.addWidget(w)
+        lay.addLayout(top)
 
-        right = QFrame()
-        right.setObjectName("card")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(16, 14, 16, 14)
-        head = QHBoxLayout()
-        hv = QVBoxLayout()
-        self.game_label = QLabel("Pick a game")
-        self.game_label.setObjectName("game")
-        self.path_label = QLabel("")
-        self.path_label.setObjectName("muted")
-        self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        hv.addWidget(self.game_label)
-        hv.addWidget(self.path_label)
-        head.addLayout(hv, 1)
-        self.open_btn = QPushButton("Open folder")
-        self.open_btn.clicked.connect(self.open_game_folder)
-        self.remove_btn = QPushButton("Forget folder")
-        self.remove_btn.clicked.connect(self.forget_folder)
-        self.latest_btn = QPushButton("Swap all to latest")
-        self.latest_btn.setObjectName("primary")
-        self.latest_btn.clicked.connect(self.swap_all_latest)
-        self.restore_all_btn = QPushButton("Restore all")
-        self.restore_all_btn.clicked.connect(self.restore_all)
-        for w in (self.open_btn, self.remove_btn, self.restore_all_btn, self.latest_btn):
-            head.addWidget(w)
-        rl.addLayout(head)
+        self.stack = QStackedWidget()
+        self.model = QStandardItemModel()
+        self.view = QListView()
+        self.view.setModel(self.model)
+        self.view.setViewMode(QListView.IconMode)
+        self.view.setResizeMode(QListView.Adjust)
+        self.view.setMovement(QListView.Static)
+        self.view.setUniformItemSizes(True)
+        self.view.setGridSize(QSize(TILE_W + 8, TILE_H + 8))
+        self.view.setMouseTracking(True)
+        self.view.setSelectionMode(QAbstractItemView.NoSelection)
+        self.view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.view.verticalScrollBar().setSingleStep(24)
+        self.view.setItemDelegate(TileDelegate(self.view))
+        self.view.clicked.connect(lambda idx: self.open_game(idx.data(GAME_ROLE)))
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self.tile_menu)
+        self.stack.addWidget(self.view)
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(6)
-        self.tree.setHeaderLabels(["DLL", "Location", "Installed", "Original", "Swap to", ""])
-        self.tree.setRootIsDecorated(False)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setIconSize(QSize(1, 40))  # row height for the dropdown and buttons
-        h = self.tree.header()
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Interactive)
-        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(4, QHeaderView.Stretch)
-        h.setSectionResizeMode(5, QHeaderView.ResizeToContents)
-        self.tree.setColumnWidth(1, 110)
-        rl.addWidget(self.tree, 1)
-
-        self.tip = QLabel()
-        self.tip.setWordWrap(True)
-        self.tip.setObjectName("muted")
-        self.tip.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        rl.addWidget(self.tip)
-        split.addWidget(right)
-        split.setSizes([330, 950])
-        lay.addWidget(split, 1)
+        empty = QWidget()
+        ev = QVBoxLayout(empty)
+        ev.addStretch()
+        self.empty_label = QLabel("Looking for games…")
+        self.empty_label.setObjectName("h2")
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        sub = QLabel("Add a game folder, or drop one onto this window.")
+        sub.setObjectName("muted")
+        sub.setAlignment(Qt.AlignCenter)
+        btn = QPushButton("＋  Add game folder")
+        btn.setObjectName("primary")
+        btn.clicked.connect(lambda: self.add_folder())
+        ev.addWidget(self.empty_label)
+        ev.addWidget(sub)
+        bh = QHBoxLayout()
+        bh.addStretch()
+        bh.addWidget(btn)
+        bh.addStretch()
+        ev.addLayout(bh)
+        ev.addStretch()
+        self.stack.addWidget(empty)
+        lay.addWidget(self.stack, 1)
 
         bottom = QHBoxLayout()
         self.status = QLabel("")
         self.status.setObjectName("muted")
-        self.bar = QProgressBar()
-        self.bar.setMaximumWidth(260)
-        self.bar.setRange(0, 100)
-        self.bar.hide()
+        self.show_all = QCheckBox("Show games without upscaler DLLs")
+        self.show_all.toggled.connect(self.apply_filter)
         bottom.addWidget(self.status, 1)
-        bottom.addWidget(self.bar)
+        bottom.addWidget(self.show_all)
         lay.addLayout(bottom)
         self.setCentralWidget(root)
-        self.show_game(None)
 
     # ------------------------------------------------------------ background
-    def run(self, fn, *args):
-        def target():
-            try:
-                fn(*args)
-            except Exception as e:  # noqa: BLE001
-                self.b.failed.emit(str(e))
-        threading.Thread(target=target, daemon=True).start()
-
     def load_catalogue(self, force):
         self.cat_label.setText("Loading catalogue…")
 
@@ -215,284 +671,111 @@ class Main(QMainWindow):
                 self.b.catalogue.emit(cat, "; ".join(errs))
             except Exception as e:  # noqa: BLE001
                 self.b.catalogue.emit({}, str(e))
-        self.run(work)
+        run_in_thread(self.b, work)
 
     def on_catalogue(self, cat, err):
         self.cat = cat
+        core._FSR_NAMES = None  # the manifest may be new: re-read the FSR version names
         n = sum(len(v) for v in cat.values())
-        fsr = [e.label.split(" (")[0] for e in cat.get("fsr_dx12", []) if e.kind == "sdk2"][:1]
-        dlss = [e.label for e in cat.get("dlss", []) if not e.dev][:1]
+
+        def newest(fam, sdk2=False):
+            es = [e for e in cat.get(fam, []) if not e.dev and (not sdk2 or e.kind == "sdk2")]
+            return es[0].label.split(" (")[0] if es else "?"
         msg = f"{n} DLL versions available"
-        if dlss or fsr:
-            msg += " · newest: DLSS " + (dlss[0] if dlss else "?") + ", " + (fsr[0] if fsr else "FSR ?")
+        if n:
+            msg += f"  ·  newest: DLSS {newest('dlss')},  {newest('fsr_dx12', True)},  XeSS {newest('xess')}"
         if err:
-            msg += f" · warning: {err}"
+            msg += f"  ·  warning: {err}"
         self.cat_label.setText(msg)
-        core._FSR_NAMES = None  # manifest may be new: re-read FSR version names
-        self.show_game(self.current_game())
 
     def rescan(self):
-        if self.busy:
+        if self.scanning:
             return
-        self.busy = True
+        self.scanning = True
         self.status.setText("Scanning game folders…")
+        self.model.clear()
+        self.items.clear()
         self.slots.clear()
+        extra = Path(self.open_folder).resolve() if self.open_folder else None
 
         def work():
             games = core.all_games(self.cfg)
-            if self.open_folder and not any(g.path.resolve() == self.open_folder for g in games):
-                games.insert(0, core.Game(self.open_folder.name, self.open_folder, "Folder (this session)"))
+            if extra and not any(g.path.resolve() == extra for g in games):
+                games.insert(0, core.Game(extra.name, extra, "Folder"))
             self.b.games.emit(games)
             for g in games:
-                self.b.slots.emit(g, core.find_slots(g.path))
+                self.b.game_ready.emit(g, core.find_slots(g.path), load_art(g))
             self.b.scan_done.emit()
-        self.run(work)
+        run_in_thread(self.b, work)
 
     def on_games(self, games):
         self.games = games
-        self.fill_list()
 
-    def on_slots(self, game, slots):
-        self.slots[str(game.path)] = slots
-        self.fill_list()
-        if self.open_folder and game.path.resolve() == self.open_folder:
-            self.select_game(game)
+    def on_game_ready(self, game, slots, art):
+        key = str(game.path)
+        self.slots[key] = slots
+        self.art[key] = art
+        it = QStandardItem()
+        it.setEditable(False)
+        it.setData(game, GAME_ROLE)
+        it.setData(slots, SLOTS_ROLE)
+        it.setData(art, ART_ROLE)
+        it.setToolTip(f"{game.name}\n{game.source} · {game.path}")
+        row = 0  # keep the grid alphabetical while games arrive
+        while row < self.model.rowCount() and self.model.item(row).data(GAME_ROLE).name.lower() < game.name.lower():
+            row += 1
+        self.model.insertRow(row, it)
+        self.items[key] = it
+        self.apply_filter()
+        if self.open_folder and game.path.resolve() == Path(self.open_folder).resolve():
             self.open_folder = None
+            QTimer.singleShot(0, lambda: self.open_game(game))
 
     def on_scan_done(self):
-        self.busy = False
+        self.scanning = False
         with_dlls = sum(1 for s in self.slots.values() if s)
-        self.status.setText(f"{len(self.games)} games found, {with_dlls} with upscaler DLLs")
-        if self.list.currentItem() is None and self.list.count():
-            self.list.setCurrentRow(0)
+        self.status.setText(f"{len(self.games)} games  ·  {with_dlls} with upscaler DLLs  ·  click a game to swap")
+        self.empty_label.setText("No games with upscaler DLLs found")
+        self.apply_filter()
 
-    # ------------------------------------------------------------ game list
-    def fill_list(self):
-        cur = self.current_game()
+    def update_game(self, game, slots):
+        key = str(game.path)
+        self.slots[key] = slots
+        it = self.items.get(key)
+        if it:
+            it.setData(slots, SLOTS_ROLE)
+        self.apply_filter()
+
+    def apply_filter(self):
         q = self.search.text().lower()
-        self.list.blockSignals(True)
-        self.list.clear()
-        for g in self.games:
-            slots = self.slots.get(str(g.path))
-            if slots is None or (not slots and not self.show_all.isChecked() and g.source != "Folder"):
-                continue
-            if q and q not in g.name.lower():
-                continue
-            fams = sorted({s.family.split("_")[0].upper() for s in slots})
-            swapped = any(s.swapped for s in slots)
-            it = QListWidgetItem(f"{g.name}\n{g.source} · {' '.join(fams) or 'no upscaler DLLs'}{' · swapped' if swapped else ''}")
-            it.setData(Qt.UserRole, g)
-            if swapped:
-                it.setForeground(QColor(CYAN))
-            self.list.addItem(it)
-            if cur and g.path == cur.path:
-                self.list.setCurrentItem(it)
-        self.list.blockSignals(False)
-
-    def select_game(self, game):
-        for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole).path == game.path:
-                self.list.setCurrentRow(i)
-                return
-
-    def current_game(self):
-        it = self.list.currentItem() if hasattr(self, "list") else None
-        return it.data(Qt.UserRole) if it else None
-
-    def on_select(self, *_):
-        self.show_game(self.current_game())
-
-    # ------------------------------------------------------------ game view
-    def show_game(self, game):
-        self.tree.clear()
-        on = game is not None
-        for w in (self.open_btn, self.latest_btn, self.restore_all_btn):
-            w.setEnabled(on and not self.busy)
-        self.remove_btn.setVisible(bool(game and str(game.path) in self.cfg.get("folders", [])))
-        if not game:
-            self.game_label.setText("Pick a game, or add a game folder")
-            self.path_label.setText("You can also drop a folder onto this window.")
-            self.tip.setText("")
-            return
-        self.game_label.setText(game.name)
-        self.path_label.setText(f"{game.source} · {game.path}")
-        slots = self.slots.get(str(game.path), [])
-        self.restore_all_btn.setEnabled(any(s.swapped for s in slots) and not self.busy)
-        if not slots:
-            it = QTreeWidgetItem(["No DLSS, FSR 3.1+ or XeSS DLLs found in this folder"])
-            it.setForeground(0, QColor(MUTED))
-            self.tree.addTopLevelItem(it)
-        for s in slots:
-            self.add_row(game, s)
-        if any(s.family.startswith("fsr") for s in slots):
-            self.tip.setText(
-                "FSR on Linux: an FSR 4.x swap installs AMD's SDK loader in place of the game's FSR 3.1 DLL, with the "
-                "upscaler and frame-gen DLLs beside it. To see which FSR is running, add PROTON_FSR4_INDICATOR=1 to the "
-                "game's launch options (Proton-CachyOS / GE-Proton). Those Protons can also upgrade FSR 3.1 games to FSR 4 "
-                "themselves with PROTON_FSR4_UPGRADE=1. A Steam \"Verify files\" puts the game's own DLLs back.")
-        elif slots:
-            self.tip.setText('Originals are kept beside each DLL as <name>.dllswap-orig. A Steam "Verify files" also puts them back.')
-        else:
-            self.tip.setText("")
-
-    def add_row(self, game, s):
-        state = s.installed_label and f"{s.version}" or s.version
-        orig = s.original_version if s.swapped else "(this is the original)"
-        it = QTreeWidgetItem([s.label, s.rel(game.path), state, orig, "", ""])
-        it.setSizeHint(0, QSize(self.tree.fontMetrics().horizontalAdvance(s.label) * 12 // 10 + 16, 44))
-        it.setForeground(0, QColor(FAMILY_COLOUR.get(s.family, TEXT)))
-        f = QFont()
-        f.setBold(True)
-        it.setFont(0, f)
-        if s.swapped:
-            it.setForeground(2, QColor(CYAN))
-            it.setToolTip(2, f"Swapped to {s.installed_label}")
-        it.setForeground(3, QColor(MUTED))
-        it.setToolTip(1, str(s.dir))
-        it.setToolTip(0, "\n".join(sorted(p.name for p in s.files.values())))
-        self.tree.addTopLevelItem(it)
-
-        combo = QComboBox()
-        combo.setMinimumWidth(300)
-        entries = [e for e in core.entries_for(s, self.cat)]
-        for e in entries:
-            size = e.download_size / 1e6
-            tag = " · cached" if e.is_cached() else (f" · {size:.0f} MB" if size >= 1 else "")
-            dev = " · dev build" if e.dev else ""
-            combo.addItem(f"{e.label}{dev}{tag}", e)
-            if e.note:
-                combo.setItemData(combo.count() - 1, e.note, Qt.ToolTipRole)
-        combo.addItem("Use a DLL file from disk…", "local")
-        first = next((i for i, e in enumerate(entries) if not e.dev), 0)
-        combo.setCurrentIndex(first if entries else combo.count() - 1)
-        if not entries:
-            combo.setToolTip("No catalogue loaded: you can still pick a DLL file")
-
-        btns = QWidget()
-        bl = QHBoxLayout(btns)
-        bl.setContentsMargins(4, 4, 4, 4)
-        bl.setSpacing(6)
-        sw = QPushButton("Swap")
-        sw.setObjectName("primary")
-        sw.clicked.connect(lambda _=False, s=s, c=combo: self.do_swap(game, s, c))
-        rs = QPushButton("Restore")
-        rs.setEnabled(s.swapped)
-        rs.clicked.connect(lambda _=False, s=s: self.do_restore(game, [s]))
-        for w in (sw, rs):
-            w.setEnabled(w.isEnabled() and not self.busy)
-            bl.addWidget(w)
-        box = QWidget()
-        cl = QHBoxLayout(box)
-        cl.setContentsMargins(0, 4, 0, 4)
-        cl.addWidget(combo)
-        self.tree.setItemWidget(it, 4, box)
-        self.tree.setItemWidget(it, 5, btns)
+        visible = 0
+        for row in range(self.model.rowCount()):
+            it = self.model.item(row)
+            g = it.data(GAME_ROLE)
+            show = (bool(it.data(SLOTS_ROLE)) or self.show_all.isChecked() or g.source == "Folder") \
+                and (not q or q in g.name.lower())
+            self.view.setRowHidden(row, not show)
+            visible += show
+        self.stack.setCurrentIndex(0 if visible or q else 1)
 
     # --------------------------------------------------------------- actions
-    def set_busy(self, on, text=""):
-        self.busy = on
-        self.bar.setVisible(on)
-        self.bar.setValue(0)
-        if text:
-            self.status.setText(text)
-        self.show_game(self.current_game())
+    def open_game(self, game):
+        if game is not None:
+            GameDialog(self, game).exec()
 
-    def prog_cb(self):
-        last = [-1]
-
-        def cb(i, n, done, total, name):
-            pct = int(100 * (i + (done / total if total else 0)) / max(n, 1))
-            if pct != last[0]:
-                last[0] = pct
-                self.b.progress.emit(pct, f"Downloading {name}  {done / 1e6:.1f} / {total / 1e6:.1f} MB")
-        return cb
-
-    def do_swap(self, game, slot, combo):
-        if self.busy:
+    def tile_menu(self, pos):
+        idx = self.view.indexAt(pos)
+        if not idx.isValid():
             return
-        entry = combo.currentData()
-        if entry == "local":
-            fam = core.FAMILY[slot.family]
-            path, _ = QFileDialog.getOpenFileName(self, f"Pick a {fam.label} DLL", str(Path.home()),
-                                                  "DLL files (" + " ".join(fam.files) + ");;All DLLs (*.dll)")
-            if not path:
-                return
-            try:
-                entry = core.import_local(slot.family, Path(path))
-            except core.SwapError as e:
-                QMessageBox.warning(self, "Can't use that file", str(e))
-                return
-        self.set_busy(True, f"Swapping {slot.label} to {entry.label}…")
+        game = idx.data(GAME_ROLE)
+        m = QMenu(self)
+        m.addAction("Swap DLLs…", lambda: self.open_game(game))
+        m.addAction("Open folder", lambda: subprocess.Popen(["xdg-open", str(game.path)]))
+        if str(game.path) in self.cfg.get("folders", []):
+            m.addSeparator()
+            m.addAction("Remove from list", lambda: self.forget_folder(game))
+        m.exec(self.view.viewport().mapToGlobal(pos))
 
-        def work():
-            core.swap(slot, entry, self.prog_cb())
-            self.b.done.emit(game, f"{game.name}: {slot.label} is now {slot.version}")
-        self.run(work)
-
-    def swap_all_latest(self):
-        game = self.current_game()
-        if not game or self.busy:
-            return
-        jobs = []
-        for s in self.slots.get(str(game.path), []):
-            es = [e for e in core.entries_for(s, self.cat) if not e.dev]
-            if es and not self.is_current(s, es[0]):
-                jobs.append((s, es[0]))
-        if not jobs:
-            self.status.setText(f"{game.name}: every DLL is already on the newest version")
-            return
-        lines = "\n".join(f"• {s.label} ({s.rel(game.path)}): {s.version} → {e.label}" for s, e in jobs)
-        if QMessageBox.question(self, "Swap all to latest", f"{game.name}\n\n{lines}\n\nOriginals are kept for Restore.") != QMessageBox.Yes:
-            return
-        self.set_busy(True, "Swapping…")
-
-        def work():
-            for s, e in jobs:
-                core.swap(s, e, self.prog_cb())
-            self.b.done.emit(game, f"{game.name}: {len(jobs)} DLL set(s) swapped to the newest versions")
-        self.run(work)
-
-    @staticmethod
-    def is_current(slot, entry):
-        if slot.installed_label == entry.label:
-            return True
-        return slot.version.replace("FSR ", "").split(" ")[0] == entry.label.split(" ")[0]
-
-    def restore_all(self):
-        game = self.current_game()
-        if game:
-            self.do_restore(game, [s for s in self.slots.get(str(game.path), []) if s.swapped])
-
-    def do_restore(self, game, slots):
-        if self.busy or not slots:
-            return
-        self.set_busy(True, "Restoring originals…")
-
-        def work():
-            for s in slots:
-                core.restore(s)
-            self.b.done.emit(game, f"{game.name}: original DLLs restored")
-        self.run(work)
-
-    def on_progress(self, pct, text):
-        self.bar.setValue(pct)
-        self.status.setText(text)
-
-    def on_done(self, game, msg):
-        self.slots[str(game.path)] = core.find_slots(game.path)
-        self.set_busy(False, msg)
-        self.fill_list()
-        self.show_game(self.current_game())
-
-    def on_failed(self, msg):
-        g = self.current_game()
-        if g:
-            self.slots[str(g.path)] = core.find_slots(g.path)
-        self.set_busy(False, "Failed: " + msg)
-        self.fill_list()
-        QMessageBox.warning(self, "Something went wrong", msg)
-
-    # -------------------------------------------------------------- folders
     def add_folder(self, path=None):
         if not path:
             path = QFileDialog.getExistingDirectory(self, "Pick a game folder", str(Path.home()))
@@ -506,25 +789,18 @@ class Main(QMainWindow):
         if game is None:
             game = core.Game(Path(path).name, Path(path), "Folder")
             self.games.append(game)
-            self.games.sort(key=lambda g: g.name.lower())
-        self.slots[str(game.path)] = core.find_slots(game.path)
-        self.fill_list()
-        self.select_game(game)
+            self.on_game_ready(game, core.find_slots(game.path), load_art(game))
+        self.open_game(game)
 
-    def forget_folder(self):
-        g = self.current_game()
-        if g and str(g.path) in self.cfg.get("folders", []):
-            self.cfg["folders"].remove(str(g.path))
+    def forget_folder(self, game):
+        if str(game.path) in self.cfg.get("folders", []):
+            self.cfg["folders"].remove(str(game.path))
             core.save_config(self.cfg)
-            self.games = [x for x in self.games if x.path != g.path]
-            self.fill_list()
-            self.show_game(self.current_game())
-
-    def open_game_folder(self):
-        g = self.current_game()
-        if g:
-            slots = self.slots.get(str(g.path)) or []
-            subprocess.Popen(["xdg-open", str(slots[0].dir if slots else g.path)])
+        self.games = [g for g in self.games if g.path != game.path]
+        it = self.items.pop(str(game.path), None)
+        if it:
+            self.model.removeRow(it.row())
+        self.apply_filter()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -537,6 +813,7 @@ class Main(QMainWindow):
                 p = p.parent
             if p.is_dir():
                 self.add_folder(str(p))
+                break
 
 
 def main():
@@ -548,11 +825,6 @@ def main():
     folder = next((a for a in sys.argv[1:] if not a.startswith("-") and os.path.isdir(a)), None)
     w = Main(folder)
     w.show()
-    if os.environ.get("DLLSWAPPER_SCREENSHOT"):  # for testing: save a screenshot and quit
-        def shot():
-            w.grab().save(os.environ["DLLSWAPPER_SCREENSHOT"])
-            app.quit()
-        QTimer.singleShot(int(os.environ.get("DLLSWAPPER_DELAY", "3000")), shot)
     sys.exit(app.exec())
 
 

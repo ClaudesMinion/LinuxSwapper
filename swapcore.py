@@ -160,18 +160,19 @@ def _parse_node(buf, off, depth=0):
     return key, value, children
 
 
-def read_version(path) -> DllVersion | None:
-    """Version info of a PE file, or None when it has none / is not a PE."""
+def _pe_resources(path, types, max_total=16 << 20) -> dict:
+    """{type id: {resource id: bytes}} for the wanted resource types of a PE file ({} if none)."""
+    out = {}
     try:
         with open(path, "rb") as f:
             head = f.read(4096)
             if head[:2] != b"MZ":
-                return None
+                return out
             pe = struct.unpack_from("<I", head, 0x3C)[0]
             f.seek(pe)
             hdr = f.read(24 + 240)
             if hdr[:4] != b"PE\0\0":
-                return None
+                return out
             nsec, = struct.unpack_from("<H", hdr, 6)
             optsize, = struct.unpack_from("<H", hdr, 20)
             opt = 24
@@ -179,7 +180,7 @@ def read_version(path) -> DllVersion | None:
             dd = opt + (112 if magic == 0x20B else 96)
             rsrc_rva, rsrc_size = struct.unpack_from("<II", hdr, dd + 2 * 8)
             if not rsrc_rva:
-                return None
+                return out
             f.seek(pe + 24 + optsize)
             sec = f.read(40 * nsec)
             sections = [struct.unpack_from("<IIII", sec, i * 40 + 8) for i in range(nsec)]
@@ -190,9 +191,9 @@ def read_version(path) -> DllVersion | None:
                         return rva - va + rawptr
                 raise SwapError("rva outside sections")
 
-            base = rva2off(rsrc_rva)
-            f.seek(base)
-            rs = f.read(min(rsrc_size, 64 << 20))
+            f.seek(rva2off(rsrc_rva))
+            # the directory tables sit at the start of .rsrc; the data they point to is read separately
+            rs = f.read(min(rsrc_size, 1 << 20))
 
             def entries(off):
                 named, ids = struct.unpack_from("<HH", rs, off + 12)
@@ -200,25 +201,36 @@ def read_version(path) -> DllVersion | None:
                     yield struct.unpack_from("<II", rs, off + 16 + i * 8)
 
             def first_leaf(off):
-                for name, data in entries(off):
-                    if data & 0x80000000:
-                        return first_leaf(data & 0x7FFFFFFF)
-                    return data
+                for _, data in entries(off):
+                    return first_leaf(data & 0x7FFFFFFF) if data & 0x80000000 else data
                 return None
 
-            leaf = None
-            for name, data in entries(0):
-                if not (name & 0x80000000) and name == 16 and data & 0x80000000:  # RT_VERSION
-                    leaf = first_leaf(data & 0x7FFFFFFF)
-                    break
-            if leaf is None:
-                return None
-            data_rva, data_size = struct.unpack_from("<II", rs, leaf)
-            f.seek(rva2off(data_rva))
-            blob = f.read(data_size)
+            total = 0
+            for tname, tdata in entries(0):
+                if tname & 0x80000000 or tname not in types or not tdata & 0x80000000:
+                    continue
+                got = out.setdefault(tname, {})
+                for rname, rdata in entries(tdata & 0x7FFFFFFF):
+                    leaf = first_leaf(rdata & 0x7FFFFFFF) if rdata & 0x80000000 else rdata
+                    if leaf is None:
+                        continue
+                    data_rva, data_size = struct.unpack_from("<II", rs, leaf)
+                    total += data_size
+                    if total > max_total:
+                        break
+                    f.seek(rva2off(data_rva))
+                    got[rname] = f.read(data_size)
     except (OSError, struct.error, SwapError):
-        return None
+        pass
+    return out
 
+
+def read_version(path) -> DllVersion | None:
+    """Version info of a PE file, or None when it has none / is not a PE."""
+    blobs = _pe_resources(path, (16,)).get(16)  # RT_VERSION
+    if not blobs:
+        return None
+    blob = next(iter(blobs.values()))
     v = DllVersion()
     sig = blob.find(struct.pack("<I", 0xFEEF04BD))
     if sig >= 0 and sig + 24 <= len(blob):
@@ -244,6 +256,30 @@ def md5sum(path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest().upper()
+
+
+def exe_icon(path) -> bytes | None:
+    """The largest icon of a Windows .exe, as the bytes of a one-image .ico file."""
+    res = _pe_resources(path, (3, 14))  # RT_ICON, RT_GROUP_ICON
+    groups, icons = res.get(14), res.get(3)
+    if not groups or not icons:
+        return None
+    grp = next(iter(groups.values()))
+    try:
+        count = struct.unpack_from("<H", grp, 4)[0]
+        best = None
+        for i in range(count):
+            w, h, colours, _, planes, bits, size, rid = struct.unpack_from("<BBBBHHIH", grp, 6 + i * 14)
+            score = ((w or 256) * (h or 256), bits)
+            if rid in icons and (best is None or score > best[0]):
+                best = (score, (w, h, colours, planes, bits, rid))
+    except struct.error:
+        return None
+    if not best:
+        return None
+    w, h, colours, planes, bits, rid = best[1]
+    data = icons[rid]
+    return struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", w, h, colours, 0, planes, bits, len(data), 22) + data
 
 
 # --------------------------------------------------------------------------
@@ -273,7 +309,7 @@ class Game:
     name: str
     path: Path
     source: str  # Steam / Heroic / Folder
-    appid: str = ""
+    appid: str = ""      # Steam app id, or Heroic app name
 
 
 def _steam_roots():
@@ -331,33 +367,116 @@ def _read_vdf_paths(root):
         return []
 
 
+HEROIC_BASES = (Path.home() / ".config/heroic", Path.home() / ".var/app/com.heroicgameslauncher.hgl/config/heroic")
+
+
+def _heroic_library(base: Path) -> dict:
+    """Heroic app name -> {title, art: [urls]} from its store caches."""
+    out = {}
+    for name in ("gog_library.json", "legendary_library.json", "nile_library.json"):
+        try:
+            d = json.loads((base / "store_cache" / name).read_text())
+        except (OSError, ValueError):
+            continue
+        stack = [d]
+        while stack:  # the layouts differ between stores: look for any dict with app_name
+            x = stack.pop()
+            if isinstance(x, dict):
+                if x.get("app_name") and (x.get("art_square") or x.get("art_cover")):
+                    out[x["app_name"]] = {"title": x.get("title", ""),
+                                          "art": [x.get(k) for k in ("art_square", "art_cover", "art_icon") if x.get(k)]}
+                else:
+                    stack.extend(x.values())
+            elif isinstance(x, list):
+                stack.extend(x)
+    return out
+
+
 def heroic_games():
     games = []
-    for base in (Path.home() / ".config/heroic", Path.home() / ".var/app/com.heroicgameslauncher.hgl/config/heroic"):
+    for base in HEROIC_BASES:
+        lib = _heroic_library(base)
         try:
             legendary = json.loads((base / "legendaryConfig/legendary/installed.json").read_text())
-            for v in legendary.values():
+            for app, v in legendary.items():
                 if isinstance(v, dict) and v.get("install_path"):
-                    games.append(Game(v.get("title") or Path(v["install_path"]).name, Path(v["install_path"]), "Heroic (Epic)"))
+                    games.append(Game(v.get("title") or Path(v["install_path"]).name, Path(v["install_path"]), "Heroic (Epic)", app))
         except (OSError, ValueError, AttributeError):
             pass
         try:
             gog = json.loads((base / "gog_store/installed.json").read_text())
             for v in gog.get("installed", []):
-                p = v.get("install_path")
+                p, app = v.get("install_path"), v.get("appName", "")
                 if p:
-                    games.append(Game(Path(p).name, Path(p), "Heroic (GOG)"))
+                    title = lib.get(app, {}).get("title") or Path(p).name
+                    games.append(Game(title, Path(p), "Heroic (GOG)", app))
         except (OSError, ValueError, AttributeError):
             pass
         try:
             nile = json.loads((base / "nile_config/nile/installed.json").read_text())
             for v in nile if isinstance(nile, list) else []:
-                p = v.get("path")
+                p, app = v.get("path"), v.get("id", "")
                 if p:
-                    games.append(Game(Path(p).name, Path(p), "Heroic (Amazon)"))
+                    games.append(Game(lib.get(app, {}).get("title") or Path(p).name, Path(p), "Heroic (Amazon)", app))
         except (OSError, ValueError, AttributeError):
             pass
     return [g for g in games if g.path.is_dir()]
+
+
+EXE_SKIP = re.compile(r"unins|setup|install|crash|redist|vc_?redist|dxsetup|prereq|helper|report|easyanticheat|"
+                      r"battleye|^be_|eac|launcherpatcher|cefprocess|webhelper|update|dotnet|vcrun|ue4prereq|"
+                      r"diagnost|benchmark|server|sdk", re.I)
+
+
+def main_exe(game_path: Path, depth=4) -> Path | None:
+    """The game's own .exe: the biggest one that is not an installer or helper."""
+    best = None
+    base = len(game_path.parts)
+    for dirpath, dirnames, filenames in os.walk(game_path):
+        if len(Path(dirpath).parts) - base >= depth:
+            dirnames[:] = []
+        dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not EXE_SKIP.search(d)]
+        for fn in filenames:
+            if fn.lower().endswith(".exe") and not EXE_SKIP.search(fn):
+                try:
+                    size = os.path.getsize(os.path.join(dirpath, fn))
+                except OSError:
+                    continue
+                if best is None or size > best[0]:
+                    best = (size, Path(dirpath) / fn)
+    return best[1] if best else None
+
+
+def game_art(game: Game) -> tuple[Path, str] | None:
+    """(image file, "cover" | "icon") for a game: store artwork first, else the icon of its .exe."""
+    if game.source == "Steam" and game.appid:
+        for root in _steam_roots():
+            d = root / "appcache/librarycache" / game.appid
+            if not d.is_dir():
+                continue
+            found = {p.name: p for p in d.rglob("*.jpg")}
+            for name in ("library_600x900.jpg", "library_capsule.jpg"):
+                if name in found:
+                    return found[name], "cover"
+            for name in ("header.jpg", "library_header.jpg"):
+                if name in found:
+                    return found[name], "wide"
+    if game.source.startswith("Heroic") and game.appid:
+        for base in HEROIC_BASES:
+            for url in _heroic_library(base).get(game.appid, {}).get("art", []):
+                p = base / "images-cache" / hashlib.sha256(url.encode()).hexdigest()
+                if p.is_file():
+                    return p, "cover"
+    cache = CACHE / "icons" / (hashlib.md5(str(game.path).encode()).hexdigest() + ".ico")
+    if cache.is_file():
+        return cache, "icon"
+    exe = main_exe(game.path)
+    ico = exe_icon(exe) if exe else None
+    if ico:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(ico)
+        return cache, "icon"
+    return None
 
 
 def all_games(cfg=None):

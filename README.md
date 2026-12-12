@@ -4,8 +4,16 @@ Swap the DLSS, FSR and XeSS DLLs in your Linux (Proton) games for newer versions
 The game's originals are kept beside each DLL so you can restore them.
 
     ./install.sh             # per user: ~/.local/bin/dllswapper + menu entry
-    dllswapper               # Steam + Heroic libraries + folders you added
-    dllswapper /path/to/game # straight to one game folder (or drop a folder on the window)
+    dllswapper               # your games as a grid of covers
+    dllswapper /path/to/game # add that folder and open its swap window
+
+The main window shows your games with their cover art: Steam and Heroic artwork, or the icon from the
+game's .exe for folders you add. Badges show which upscalers each game ships, and a SWAPPED tag shows
+games you have changed. **＋ Add game** (or dropping a folder on the window) adds any game folder.
+
+Click a game to open its swap window. Each DLL gets a row with what is installed now, the original, and a
+dropdown of every available version (newest marked ★), *Restore original*, or *Use a DLL file from disk…*.
+Pick versions and press **Apply**. **Pick newest for all** and **Restore all originals** do what they say.
 
 ## What it finds
 
