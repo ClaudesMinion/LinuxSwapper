@@ -11,35 +11,46 @@ The main window shows your games with their cover art: Steam and Heroic artwork,
 game's .exe for folders you add. Badges show which upscalers each game ships, and a SWAPPED tag shows
 games you have changed. **＋ Add game** (or dropping a folder on the window) adds any game folder.
 
-Click a game to open its swap window. Each DLL gets a row with what is installed now, the original, and a
-dropdown of every available version (newest marked ★), *Restore original*, or *Use a DLL file from disk…*.
+Click a game to open its swap window. Each DLL gets a row showing what is installed now and the original. Its
+compact dropdown lists every available version: newest marked ★, installed ✓, your custom DLLs ✎. It also has
+*↺ Original* and *＋ Add custom DLL…*.
 Pick versions and press **Apply**. **Pick newest for all** and **Restore all originals** do what they say.
 
 ## What it finds
 
-| DLL | Family |
+Each row in a game's swap window is one of these, with its own version dropdown:
+
+| DLL | Row |
 |---|---|
-| nvngx_dlss.dll / nvngx_dlssg.dll / nvngx_dlssd.dll | DLSS Super Resolution / Frame Gen / Ray Reconstruction |
-| amd_fidelityfx_dx12.dll, amd_fidelityfx_vk.dll | FSR 3.1 (single DLL) |
-| amd_fidelityfx_loader / upscaler / framegeneration_{dx12,vk}.dll | FSR 4.x (SDK 2 split DLLs) |
-| libxess.dll, libxess_dx11.dll, libxess_fg.dll, libxell.dll | XeSS, XeSS FG, XeLL |
+| nvngx_dlss.dll / nvngx_dlssg.dll / nvngx_dlssd.dll | DLSS Super Resolution / Frame Generation / Ray Reconstruction |
+| amd_fidelityfx_dx12.dll (FSR 3.1) or amd_fidelityfx_loader + upscaler_dx12.dll (FSR 4) | FSR Upscaler |
+| amd_fidelityfx_framegeneration_dx12.dll | FSR Frame Generation |
+| amd_fidelityfx_denoiser_dx12.dll | FSR Ray Regeneration |
+| the _vk versions | FSR Upscaler / Frame Generation (Vulkan) |
+| libxess.dll, libxess_dx11.dll, libxess_fg.dll, libxell.dll | XeSS, XeSS (DX11), XeSS Frame Generation, XeLL |
 
-Games come from Steam (every library in `libraryfolders.vdf`, including Flatpak Steam), Heroic (Epic, GOG, Amazon) and folders added with **Add game folder…**.
+A row only appears when the game ships that DLL: adding a DLSS frame-gen DLL to a game without frame gen does
+nothing. FSR 3.1 keeps frame generation inside its single DLL. Swapping the FSR Upscaler to 4.x adds a separate
+frame-gen DLL, and from then on frame gen has its own row.
 
-## Where the downloads come from
+Games come from Steam (every library in `libraryfolders.vdf`, including Flatpak Steam), Heroic (Epic, GOG, Amazon) and folders added with **＋ Add game**.
 
-- **DLSS, XeSS, FSR 3.1**: the public [DLSS Swapper manifest](https://github.com/beeradmoore/dlss-swapper-manifest-builder). Each zip is checked against the manifest's MD5.
-- **FSR 4.x**: AMD's signed DLLs in the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) repo, one entry per SDK 2.x release (4.0.2 … 4.1.2). Each file is checked against the size GitHub reports.
+## Where the DLLs come from
 
-The catalogue is cached for a day in `~/.cache/dllswapper/` and the downloaded DLLs are kept there too. **Refresh catalogue** fetches it again.
+- **DLSS (SR / FG / RR), XeSS, FSR 3.1**: the public [DLSS Swapper manifest](https://github.com/beeradmoore/dlss-swapper-manifest-builder). Each zip is checked against the manifest's MD5.
+- **FSR 4.x upscaler, frame gen and ray regeneration**: AMD's signed DLLs in the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) repo, one entry per SDK 2.x release (upscaler 4.0.2 … 4.1.2, frame gen 3.1.5 … 4.0.2, ray regen 1.0.0 … 1.2.1). Each file is checked against the size GitHub reports.
+- **Custom DLLs**: your own modified or unofficial builds. Add them with **Custom DLLs** in the main window, or **＋ Add custom DLL…** in any dropdown. They are kept in `~/.local/share/dllswapper/custom/` and listed at the top of the matching dropdown, marked ✎. The file name decides which row they belong to.
+
+Downloads go to a temporary folder and are deleted after the swap. Only the catalogue lists are cached (`~/.cache/dllswapper/`, one day). **Refresh catalogue** fetches them again.
 
 ## How a swap works
 
-- The original is copied to `<name>.dllswap-orig`, and the new DLL goes in under the game's own file name.
-- `.dllswap.json` in that folder records what was installed, by MD5. If the game updates its DLL later, the next swap takes the updated file as the new original.
-- **FSR 3.1 → FSR 4.x**: AMD's SDK 2 loader is interface-compatible with the old `amd_fidelityfx_dx12.dll`. It goes in under that name, with `amd_fidelityfx_upscaler_dx12.dll` and `amd_fidelityfx_framegeneration_dx12.dll` beside it. Restore puts the old DLL back and removes the two extra files.
-- **Restore** puts back the originals and deletes only files it added that are still unchanged.
-- Steam's *Verify integrity of game files* also restores the game's own DLLs.
+- **The original is saved once.** The first swap copies the game's own DLL to `<name>.original-<version>` beside it, e.g. `nvngx_dlss.dll.original-310.9.16.0`. Its version appears in the game's swap window under *Originals saved in the game folder*, on each row, and in `.dllswap.json`.
+- **Versions in between are not kept.** Swapping again simply overwrites the version you installed before: it is not backed up and leaves nothing behind.
+- **↺ Original** in a row's dropdown, or **Restore all originals**, puts the saved originals back. It also deletes any DLLs that a swap added and the game never had.
+- **Game updates.** If the game updates a DLL, the next swap treats the updated file as the new original and replaces the old saved copy.
+- **FSR 3.1 → FSR 4.x.** AMD's SDK 2 loader is interface-compatible with the old `amd_fidelityfx_dx12.dll`. It goes in under that name, with the upscaler and frame-gen DLLs beside it. Going back to a 3.1 DLL removes those added DLLs again.
+- **Steam's *Verify integrity of game files*** also restores the game's own DLLs.
 
 Avoid swapping in online games with anti-cheat: a changed DLL can be flagged.
 

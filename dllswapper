@@ -22,7 +22,7 @@ from PySide6.QtGui import (  # noqa: E402
 )
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListView, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+    QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea,
     QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
@@ -43,7 +43,8 @@ QFrame#row {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 10p
 QFrame#row[changed="true"] {{ border-color: {VIOLET}; }}
 QFrame#row QLabel, QFrame#row QWidget {{ background: transparent; }}
 QLineEdit, QComboBox {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 7px; padding: 6px 10px; }}
-QFrame#row QComboBox {{ background: {FIELD}; }}
+QFrame#row QComboBox {{ background: {FIELD}; combobox-popup: 0; padding: 4px 8px; font-size: 9pt; }}
+QFrame#row QComboBox QAbstractItemView {{ font-size: 9pt; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {CYAN}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {FIELD}; border: 1px solid {BORDER}; selection-background-color: {VIOLET}; outline: 0; padding: 4px; }}
@@ -223,15 +224,20 @@ def load_art(game):
 # Swap window for one game
 # ---------------------------------------------------------------------------
 
+def short_version(text):
+    """'FSR 3.1.4 (1.0.1.41314)' -> 'FSR 3.1.4', for the narrow dropdown."""
+    return text.split(" (")[0]
+
+
 class SlotRow(QFrame):
     def __init__(self, dialog, game, slot, cat):
         super().__init__()
         self.setObjectName("row")
         self.dialog, self.game, self.slot = dialog, game, slot
         lay = QGridLayout(self)
-        lay.setContentsMargins(16, 12, 16, 12)
-        lay.setHorizontalSpacing(18)
-        lay.setVerticalSpacing(4)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setHorizontalSpacing(16)
+        lay.setVerticalSpacing(3)
 
         fam = QLabel(slot.label)
         fam.setObjectName("family")
@@ -244,63 +250,76 @@ class SlotRow(QFrame):
         lay.addWidget(where, 1, 0)
 
         inst = QLabel(f"Installed: <b style='color:{CYAN if slot.swapped else TEXT}'>{slot.version}</b>")
-        orig = QLabel(f"Original: {slot.original_version}" if slot.swapped else "Original: (this one)")
+        inst.setToolTip(f"Swapped to {slot.installed_label}" if slot.swapped else "The game's own DLL")
+        if not slot.swapped:
+            otext = "Original: this one (not swapped)"
+        elif slot.original_saved_as:
+            otext = f"Original: {slot.original_version}  ·  saved in game folder"
+        else:
+            otext = "Original: none, this DLL was added by a swap"
+        orig = QLabel(otext)
         orig.setTextFormat(Qt.PlainText)
         orig.setObjectName("muted")
+        if slot.original_saved_as:
+            orig.setToolTip(str(slot.dir / slot.original_saved_as))
         lay.addWidget(inst, 0, 1)
         lay.addWidget(orig, 1, 1)
 
         self.combo = QComboBox()
-        self.combo.setMinimumWidth(340)
-        self.combo.setMaxVisibleItems(18)
-        self.combo.addItem(f"Keep current  ({slot.version})", None)
-        if slot.swapped:
-            self.combo.addItem(f"Restore original  ({slot.original_version})", "restore")
+        self.combo.setFixedWidth(196)
+        self.combo.setMaxVisibleItems(10)
+        self.combo.addItem(f"Keep ({short_version(slot.version)})", None)
+        self.combo.setItemData(0, "Leave this DLL as it is", Qt.ToolTipRole)
+        if slot.swapped and slot.original_saved_as:
+            self.combo.addItem(f"↺ Original ({short_version(slot.original_version)})", "restore")
+            self.combo.setItemData(1, f"Put back the game's own DLL ({slot.original_saved_as})", Qt.ToolTipRole)
         self.combo.insertSeparator(self.combo.count())
         self.newest = None
         for e in core.entries_for(slot, cat):
-            bits = []
-            if not e.dev and self.newest is None:
+            text = e.short or e.label
+            if not e.dev and e.source != "custom" and self.newest is None:
                 self.newest = e
-                bits.append("★ newest")
+                text += "  ★"
             if is_current(slot, e):
-                bits.append("installed")
+                text += "  ✓"
             if e.dev:
-                bits.append("dev build")
-            if e.is_cached():
-                bits.append("downloaded")
-            elif e.download_size >= 1e6:
-                bits.append(f"{e.download_size / 1e6:.0f} MB")
-            self.combo.addItem(f"{e.label}     " + " · ".join(bits), e)
-            if e.note:
-                self.combo.setItemData(self.combo.count() - 1, e.note, Qt.ToolTipRole)
+                text += "  (dev)"
+            tip = e.label + (f"\n{e.note}" if e.note else "")
+            if e.download_size >= 1e6:
+                tip += f"\nDownload {e.download_size / 1e6:.0f} MB"
+            if is_current(slot, e):
+                tip += "\n✓ installed now"
+            self.combo.addItem(text, e)
+            self.combo.setItemData(self.combo.count() - 1, tip, Qt.ToolTipRole)
         self.combo.insertSeparator(self.combo.count())
-        self.combo.addItem("Use a DLL file from disk…", "local")
+        self.combo.addItem("＋ Add custom DLL…", "custom")
+        self.combo.setItemData(self.combo.count() - 1, "Add your own modified DLL to the custom library and use it here",
+                               Qt.ToolTipRole)
+        view = self.combo.view()
+        view.setMinimumWidth(196)
         self.combo.currentIndexChanged.connect(self.changed)
         self.last_index = 0
         lay.addWidget(self.combo, 0, 2, 2, 1, Qt.AlignVCenter)
         lay.setColumnStretch(0, 1)
 
     def choice(self):
-        return self.combo.currentData()
+        d = self.combo.currentData()
+        return None if d == "custom" else d
 
     def changed(self, i):
-        if self.combo.itemData(i) == "local":
-            fam = core.FAMILY[self.slot.family]
-            path, _ = QFileDialog.getOpenFileName(self, f"Pick a {fam.label} DLL", str(Path.home()),
-                                                  "DLL files (" + " ".join(fam.files) + ");;All DLLs (*.dll)")
-            entry = None
-            if path:
-                try:
-                    entry = core.import_local(self.slot.family, Path(path))
-                except core.SwapError as e:
-                    QMessageBox.warning(self, "Can't use that file", str(e))
+        if self.combo.itemData(i) == "custom":
+            entry = self.dialog.main.add_custom_dialog(self, self.slot.family)
             self.combo.blockSignals(True)
             if entry is None:
                 self.combo.setCurrentIndex(self.last_index)
             else:
-                self.combo.insertItem(i, f"{entry.label}     from disk", entry)
-                self.combo.setCurrentIndex(i)
+                pos = self.combo.findData(None) + 1
+                if self.combo.findData("restore") >= 0:
+                    pos += 1
+                pos += 1  # after the separator
+                self.combo.insertItem(pos, entry.short, entry)
+                self.combo.setItemData(pos, entry.label + "\n" + entry.note, Qt.ToolTipRole)
+                self.combo.setCurrentIndex(pos)
             self.combo.blockSignals(False)
         self.last_index = self.combo.currentIndex()
         self.setProperty("changed", self.choice() is not None)
@@ -434,17 +453,29 @@ class GameDialog(QDialog):
         v.addStretch()
         self.scroll.setWidget(box)
         n = sum(s.swapped for s in slots)
-        self.summary.setText((f"{len(slots)} upscaler DLL set{'s' if len(slots) != 1 else ''}"
-                              + (f"  ·  {n} swapped" if n else "")) if slots else "")
-        if any(s.family.startswith("fsr") for s in slots):
-            self.tip.setText(
-                "FSR 4.x replaces the game's FSR 3.1 DLL with AMD's SDK loader and puts the upscaler and frame-gen DLLs "
-                "beside it. To see which FSR runs, add PROTON_FSR4_INDICATOR=1 to the game's launch options (Proton-CachyOS / "
-                "GE-Proton). Originals are kept as <name>.dllswap-orig; Steam's \"Verify files\" also puts them back.")
-        elif slots:
-            self.tip.setText("Originals are kept beside each DLL as <name>.dllswap-orig. Steam's \"Verify files\" also puts them back.")
-        else:
-            self.tip.setText("")
+        saved = [f"{s.label.split(' (')[0]} {short_version(s.original_version).removeprefix('FSR ')}"
+                 for s in slots if s.original_saved_as]
+        text = (f"{len(slots)} swappable DLL{'s' if len(slots) != 1 else ''}" + (f"  ·  {n} swapped" if n else "")) if slots else ""
+        if saved:
+            text += "\nOriginals saved in the game folder: " + ",  ".join(saved)
+        self.summary.setText(text)
+        fams = {s.family for s in slots}
+        tips = []
+        if "dlss" in fams and not {"dlss_g", "dlss_d"} <= fams:
+            missing = [n for k, n in (("dlss_g", "Frame Generation"), ("dlss_d", "Ray Reconstruction")) if k not in fams]
+            tips.append(f"This game doesn't ship DLSS {' or '.join(missing)}, so there is no DLL for "
+                        f"{'it' if len(missing) == 1 else 'them'} to swap.")
+        for api in ("dx12", "vk"):
+            up = next((s for s in slots if s.family == f"fsr_{api}"), None)
+            if up and up.fsr_kind == "31" and f"fsr_fg_{api}" not in fams:
+                tips.append("FSR 3.1 keeps frame generation inside its one DLL. Swap the FSR Upscaler to 4.x and a "
+                            "separate FSR Frame Generation DLL is added, which you can then change on its own.")
+        if any(f.startswith("fsr") for f in fams):
+            tips.append("To see which FSR runs, add PROTON_FSR4_INDICATOR=1 to the game's launch options (Proton-CachyOS / GE-Proton).")
+        if slots:
+            tips.append("The game's own DLL is saved once as <name>.original-<version>; versions you swap in between are "
+                        "replaced, not kept. Steam's \"Verify files\" also restores the originals.")
+        self.tip.setText("\n".join(tips))
         self.update_buttons()
 
     def update_buttons(self):
@@ -478,6 +509,8 @@ class GameDialog(QDialog):
 
     def apply(self):
         jobs = [(r.slot, r.choice()) for r in self.rows if r.choice() is not None]
+        # frame gen / ray regen first: an upscaler change can add or remove their DLLs
+        jobs.sort(key=lambda j: j[0].family in ("fsr_dx12", "fsr_vk"))
         if not jobs or self.busy:
             return
         self.set_busy(True, "Working…")
@@ -544,6 +577,90 @@ class GameDialog(QDialog):
             super().reject()
 
 
+class CustomDialog(QDialog):
+    """The custom DLL library: your own modified builds, offered in the dropdowns."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setWindowTitle("Custom DLLs")
+        self.resize(720, 460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+        title = QLabel("Custom DLLs")
+        title.setObjectName("h2")
+        info = QLabel("Add modified or unofficial DLSS, FSR and XeSS builds here. Each one appears at the top of the matching "
+                      "dropdown in every game, marked ✎. The file name decides where it goes, e.g. nvngx_dlss.dll → DLSS "
+                      "Super Resolution, amd_fidelityfx_upscaler_dx12.dll → FSR Upscaler. For an FSR 4 upscaler pick the "
+                      "loader and upscaler DLLs together.")
+        info.setObjectName("muted")
+        info.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(info)
+        self.list = QListWidget()
+        self.list.setStyleSheet(f"QListWidget {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; }}"
+                                "QListWidget::item { padding: 8px; }"
+                                f"QListWidget::item:selected {{ background: #262f45; }}")
+        self.list.currentRowChanged.connect(self.update_buttons)
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        add = QPushButton("＋  Add DLL…")
+        add.setObjectName("primary")
+        add.clicked.connect(self.add)
+        self.remove_btn = QPushButton("Remove")
+        self.remove_btn.clicked.connect(self.remove)
+        self.open_btn = QPushButton("Open library folder")
+        self.open_btn.clicked.connect(self.open_folder)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for w in (add, self.remove_btn, self.open_btn):
+            row.addWidget(w)
+        row.addStretch()
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.fill()
+
+    def fill(self):
+        self.list.clear()
+        entries = core.custom_entries()
+        for e in entries:
+            it = QListWidgetItem(f"{e.short[2:]}\n{core.FAMILY[e.family].label}  ·  {e.note.split(': ', 1)[0][11:].strip('()')}"
+                                 f"  ·  {', '.join(sorted(e.files))}")
+            it.setData(Qt.UserRole, e)
+            it.setForeground(QColor(BRAND[e.family.split('_')[0].upper()]))
+            self.list.addItem(it)
+        if not entries:
+            it = QListWidgetItem("No custom DLLs yet")
+            it.setFlags(Qt.NoItemFlags)
+            it.setForeground(QColor(MUTED))
+            self.list.addItem(it)
+        self.update_buttons()
+
+    def current(self):
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def update_buttons(self, *_):
+        self.remove_btn.setEnabled(self.current() is not None)
+
+    def add(self):
+        if self.main.add_custom_dialog(self):
+            self.fill()
+
+    def remove(self):
+        e = self.current()
+        if e and QMessageBox.question(self, "Remove custom DLL", f"Remove '{e.short[2:]}' from the library?\n"
+                                      "Games that already use it keep their copy.") == QMessageBox.Yes:
+            core.remove_custom(e)
+            self.main.reload_custom()
+            self.fill()
+
+    def open_folder(self):
+        core.CUSTOM.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["xdg-open", str(core.CUSTOM)])
+
+
 # ---------------------------------------------------------------------------
 # Main window: grid of games
 # ---------------------------------------------------------------------------
@@ -602,9 +719,12 @@ class Main(QMainWindow):
         add.clicked.connect(lambda: self.add_folder())
         rescan = QPushButton("Rescan")
         rescan.clicked.connect(self.rescan)
+        custom = QPushButton("Custom DLLs")
+        custom.setToolTip("Your own modified DLSS / FSR / XeSS builds, offered in every game's dropdowns")
+        custom.clicked.connect(lambda: CustomDialog(self).exec())
         refresh = QPushButton("Refresh catalogue")
         refresh.clicked.connect(lambda: self.load_catalogue(True))
-        for w in (add, rescan, refresh):
+        for w in (add, custom, rescan, refresh):
             top.addWidget(w)
         lay.addLayout(top)
 
@@ -775,6 +895,39 @@ class Main(QMainWindow):
             m.addSeparator()
             m.addAction("Remove from list", lambda: self.forget_folder(game))
         m.exec(self.view.viewport().mapToGlobal(pos))
+
+    # ----------------------------------------------------------- custom DLLs
+    def reload_custom(self):
+        for fam, es in self.cat.items():
+            if isinstance(es, list):
+                es[:] = [e for e in es if e.source != "custom"]
+        for e in reversed(core.custom_entries()):
+            self.cat.setdefault(e.family, []).insert(0, e)
+
+    def add_custom_dialog(self, parent, family=None):
+        """Ask for DLL file(s) and a name, add them to the custom library. Returns the Entry or None."""
+        names = core.FAMILY[family].files if family else sorted(core.FILE_FAMILY)
+        what = core.FAMILY[family].label if family else "upscaler"
+        paths, _ = QFileDialog.getOpenFileNames(parent, f"Pick your {what} DLL(s)", str(Path.home()),
+                                                "Upscaler DLLs (" + " ".join(names) + ");;All DLLs (*.dll)")
+        if not paths:
+            return None
+        fam = core.FILE_FAMILY.get(Path(paths[0]).name.lower())
+        if family and fam != family:
+            QMessageBox.warning(parent, "Wrong DLL", f"{Path(paths[0]).name} is not a {core.FAMILY[family].label} DLL.\n"
+                                f"Expected: {', '.join(core.FAMILY[family].files)}")
+            return None
+        default = f"{core.dll_version(Path(paths[0]), fam)} custom" if fam else ""
+        name, ok = QInputDialog.getText(parent, "Name this DLL", "Name shown in the dropdowns:", text=default)
+        if not ok:
+            return None
+        try:
+            entry = core.add_custom(paths, name)
+        except core.SwapError as e:
+            QMessageBox.warning(parent, "Can't add that", str(e))
+            return None
+        self.reload_custom()
+        return entry
 
     def add_folder(self, path=None):
         if not path:
