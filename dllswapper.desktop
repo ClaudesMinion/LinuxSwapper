@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Upscaler DLL Swapper
+GenericName=DLSS / FSR DLL swapper
+Comment=Swap DLSS, FSR and XeSS DLLs in Proton games
+Exec=dllswapper %f
+Icon=applications-games
+Terminal=false
+Categories=Game;Utility;
+Keywords=dlss;fsr;xess;proton;upscaler;
